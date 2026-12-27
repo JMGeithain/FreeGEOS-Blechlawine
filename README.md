@@ -91,6 +91,6 @@ In FreeGEOS (CI-latest, Dezember 2026) unter DOSBox 0.74 mit 60 000 Zyklen: 1024
 mit 64K und 256 Farben, 1280 x 1024 mit 256 Farben, VGA 640 x 480 mit 16 Farben. Auf dem
 Fehlerprüf-Kernel: Maus, Tastatur, 580 zufällige Eingaben, Beenden. Alle 48
 Parkplätze gehen auf; der Verkehr wurde auf jedem 40-mal ohne Stau nachgerechnet.
-Die Klänge sind noch nicht angehört.
+Die Klänge sind angehört und in Ordnung.
 
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0
