@@ -1,0 +1,235 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Blechlawine 1.0 fuer FreeGEOS
+ *  DATEI:     blregel.goh  -  der Parkplatz und seine Regeln
+ *
+ *  Hier steht nur, was erlaubt ist, nichts ueber Bilder. Dieselbe Datei
+ *  benutzt tools/level.c, das sich die Parkplaetze ausdenkt und prueft.
+ *
+ *  Der Platz ist ein Raster (grid). Rundherum liegt eine Reihe Randfelder:
+ *  offene (G_EXIT) fuehren auf die Strasse, an den anderen steht eine
+ *  Hecke. Ein Auto faehrt nur vorwaerts oder rueckwaerts und immer so weit,
+ *  bis etwas im Weg ist oder es den Platz verlaesst.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("RuleCode")
+
+#define MAX_COLS    14
+#define MAX_ROWS    10
+#define MAX_CARS    40
+#define MAX_BLOCKS  12
+
+/* Himmelsrichtungen; auch die Seiten des Platzes */
+#define D_EAST      0
+#define D_SOUTH     1
+#define D_WEST      2
+#define D_NORTH     3
+#define BACK(d)     ((d) ^ 2)
+
+/* Was auf einem Feld steht: 0 frei, 1 .. MAX_CARS Auto + 1, sonst: */
+#define G_FREE      0
+#define G_WALL      0xff        /* Hecke am Rand oder Blumenkuebel */
+#define G_EXIT      0xfe        /* Rand, dort geht es hinaus */
+
+#define NONE        0xff
+
+typedef struct {
+    byte    x, y;               /* linkes oberes Feld */
+    byte    len;                /* 2 oder 3 Felder */
+    byte    dir;                /* dorthin schaut die Motorhaube, D_... */
+    byte    kind;               /* KIND_... */
+    byte    color;              /* 0 .. 7 */
+    byte    gone;               /* hat den Platz verlassen */
+} Car;
+
+/* Bauarten. Ab KIND_BUS sind sie drei Felder lang. */
+#define KIND_SMALL  0
+#define KIND_COMBI  1
+#define KIND_BUS    2
+#define KIND_TRUCK  3
+
+/* Der Parkplatz, der gerade gespielt wird */
+static struct {
+    byte    cols, rows, theme, par;
+    byte    nCar, nBlock;
+    word    wall[4];            /* je Seite: Bit n = Hecke an Reihe n */
+    byte    bx[MAX_BLOCKS], by[MAX_BLOCKS];     /* Blumenkuebel */
+    Car     car[MAX_CARS];
+    word    left;               /* so viele Autos sind noch da */
+} lot;
+
+/* 16 Felder je Zeile, Feld 0,0 des Platzes bei CELL(0, 0) */
+#define CELL(x, y)  (((word) (y) + 1) * 16 + (x) + 1)
+static byte grid[16 * (MAX_ROWS + 2)];
+
+static const sbyte stepOf[4] = { 1, 16, -1, -16 };
+
+/* Auto n ins Raster eintragen (v = n + 1) oder herausnehmen (v = 0) */
+static void
+MarkCar(word n, byte v)
+{
+    const Car *c = &lot.car[n];
+    word i, p = CELL(c->x, c->y);
+
+    for (i = c->len; i; i--) {
+        grid[p] = v;
+        p += (c->dir & 1) ? 16 : 1;
+    }
+}
+
+/***********************************************************************
+ *              Scan
+ ***********************************************************************
+ * ZWECK:       Wie weit kaeme Auto n in Richtung d?
+ * PARAMETER:   hit  bekommt, was dort im Weg ist (G_EXIT = freie Fahrt)
+ * RUECKGABE:   so viele Felder bis dahin
+ ***********************************************************************/
+static word
+Scan(word n, word d, byte *hit)
+{
+    const Car *c = &lot.car[n];
+    word  p = CELL(c->x, c->y), k = 0;
+    sword s = stepOf[d];
+
+    if (d < D_WEST) p += (word) (c->len - 1) * s;       /* vorderes Ende */
+    while (grid[p += s] == G_FREE) k++;
+    *hit = grid[p];
+    return k;
+}
+
+/* Auto n um k Felder in Richtung d versetzen */
+static void
+Shift(word n, word d, word k)
+{
+    Car *c = &lot.car[n];
+
+    MarkCar(n, G_FREE);
+    switch (d) {
+    case D_EAST:  c->x += k; break;
+    case D_SOUTH: c->y += k; break;
+    case D_WEST:  c->x -= k; break;
+    default:      c->y -= k;
+    }
+    MarkCar(n, (byte) (n + 1));
+}
+
+/* Auto n verlaesst den Platz */
+static void
+TakeOut(word n)
+{
+    MarkCar(n, G_FREE);
+    lot.car[n].gone = 1;
+    lot.left--;
+}
+
+/***********************************************************************
+ *              LoadLot
+ ***********************************************************************
+ * ZWECK:       Parkplatz aus seiner Beschreibung aufbauen.
+ * PARAMETER:   d   Spalten, Zeilen, Landschaft, Vorgabe,
+ *                  je Seite (O, S, W, N) die Hecke: unteres, oberes Byte,
+ *                  Zahl der Kuebel, je Kuebel x + 16 * y,
+ *                  Zahl der Autos, je Auto x + 16 * y und
+ *                  Richtung + 4 * Bauart + 16 * Farbe
+ ***********************************************************************/
+static void
+LoadLot(const byte *d)
+{
+    word i, n;
+    Car *c;
+
+    lot.cols = *d++;
+    lot.rows = *d++;
+    lot.theme = *d++;
+    lot.par = *d++;
+    for (i = 0; i < 4; i++, d += 2) lot.wall[i] = d[0] | ((word) d[1] << 8);
+    memset(grid, G_WALL, sizeof(grid));
+    for (n = 0; n < lot.rows; n++) {
+        memset(grid + CELL(0, n), G_FREE, lot.cols);
+        if (!((lot.wall[D_EAST] >> n) & 1)) grid[CELL(lot.cols, n)] = G_EXIT;
+        if (!((lot.wall[D_WEST] >> n) & 1)) grid[CELL(0, n) - 1] = G_EXIT;
+    }
+    for (n = 0; n < lot.cols; n++) {
+        if (!((lot.wall[D_SOUTH] >> n) & 1)) grid[CELL(n, lot.rows)] = G_EXIT;
+        if (!((lot.wall[D_NORTH] >> n) & 1)) grid[CELL(n, 0) - 16] = G_EXIT;
+    }
+    lot.nBlock = *d++;
+    for (i = 0; i < lot.nBlock; i++, d++) {
+        lot.bx[i] = *d & 15;
+        lot.by[i] = *d >> 4;
+        grid[CELL(lot.bx[i], lot.by[i])] = G_WALL;
+    }
+    lot.nCar = *d++;
+    lot.left = lot.nCar;
+    for (i = 0, c = lot.car; i < lot.nCar; i++, c++, d += 2) {
+        c->x = d[0] & 15;
+        c->y = d[0] >> 4;
+        c->dir = d[1] & 3;
+        c->kind = (d[1] >> 2) & 3;
+        c->color = d[1] >> 4;
+        c->len = (c->kind >= KIND_BUS) ? 3 : 2;
+        c->gone = 0;
+        MarkCar(i, (byte) (i + 1));
+    }
+}
+
+/***********************************************************************
+ *              Tipp
+ ***********************************************************************/
+
+/* Welches Auto kann sofort hinaus? Gesucht wird ab Auto from.
+ * RUECKGABE: Auto + 256 * Richtung, NO_MOVE = keines */
+#define NO_MOVE     0xffff
+static word
+FreeCar(word from)
+{
+    word i, n, k;
+    byte hit;
+
+    for (i = 0; i < lot.nCar; i++) {
+        n = (from + i) % lot.nCar;
+        if (lot.car[n].gone) continue;
+        for (k = 0; k < 2; k++) {               /* erst vorwaerts */
+            Scan(n, lot.car[n].dir ^ (k * 2), &hit);
+            if (hit == G_EXIT) return n | ((lot.car[n].dir ^ (k * 2)) << 8);
+        }
+    }
+    return NO_MOVE;
+}
+
+/* Rangieren: Zug suchen, nach dem in hoechstens depth weiteren Zuegen ein
+ * Auto hinauskann. Probiert aus und stellt alles wieder zurueck. */
+static word
+Shunt(word from, word depth)
+{
+    word i, n, k, d, way;
+    byte hit;
+
+    for (i = 0; i < lot.nCar; i++) {
+        n = (from + i) % lot.nCar;
+        if (lot.car[n].gone) continue;
+        for (k = 0; k < 2; k++) {
+            d = lot.car[n].dir ^ (k * 2);
+            way = Scan(n, d, &hit);
+            if (!way) continue;
+            Shift(n, d, way);
+            hit = (FreeCar(0) != NO_MOVE || (depth && Shunt(0, depth - 1) != NO_MOVE));
+            Shift(n, BACK(d), way);
+            if (hit) return n | (d << 8);
+        }
+    }
+    return NO_MOVE;
+}
+
+/* Der naechste gute Zug, wie FreeCar; hoechstens drei Zuege voraus */
+static word
+FindMove(word from)
+{
+    word m = FreeCar(from), depth;
+
+    for (depth = 0; m == NO_MOVE && depth < 3; depth++) m = Shunt(from, depth);
+    return m;
+}
+
+#pragma code_seg()

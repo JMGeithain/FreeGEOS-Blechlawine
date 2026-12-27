@@ -1,0 +1,528 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Blechlawine 1.0 fuer FreeGEOS
+ *  DATEI:     blfahr.goh  -  wie die Autos fahren
+ *
+ *  Was erlaubt ist, weiss blregel.goh; dort gilt ein Zug sofort. Hier faehrt
+ *  das Auto auf dem Bild hinterher. Masse sind Einheiten: UNIT = 256 je Feld
+ *  des Platzes, Nullpunkt ist seine linke obere Ecke.
+ *
+ *  DER WEG EINES AUTOS (Drive.st)
+ *      CS_PARK     steht
+ *      CS_SLIDE    rollt auf dem Platz bis zum Hindernis, stoesst an
+ *      CS_LEAVE    rollt bis zum Rand des Platzes
+ *      CS_WAIT     wartet dort, bis auf der Strasse Luft ist
+ *      CS_MERGE    biegt in einem Bogen ein, vorwaerts oder rueckwaerts
+ *      CS_TURN     stand rueckwaerts auf der Strasse, legt den Gang ein
+ *      CS_ROAD     faehrt auf der Strasse, Abstand s vom Anfang
+ *      CS_GONE     durch die Schranke und weg
+ *
+ *  DIE STRASSE ist eine Einbahnstrasse: Sie beginnt oben links, fuehrt im
+ *  Uhrzeigersinn um den Platz und links wieder hinauf zur Schranke. Ein Ort
+ *  auf ihr ist eine einzige Zahl s; PathAt macht daraus Punkt und Richtung.
+ *  Weil es immer vorwaerts zum Ausgang geht, kann nichts verklemmen.
+ *
+ *  Auf dem Platz wartet ein Zug, solange sein Weg den eines rollenden Autos
+ *  kreuzt (sQueue); so stoesst niemand mit einem fahrenden Auto zusammen.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("CarCode")
+
+/***********************************************************************
+ *              Die Strasse
+ ***********************************************************************/
+
+/* Laengen der geraden Stuecke: oben, rechts, unten; ab sPathL geht es
+ * links hinauf. Siehe SetRoad */
+static sword sPathA, sPathB, sPathL;
+static sword sPathJ;                    /* Kreuzung oben links */
+static sword sPathBar;                  /* Schranke */
+static sword sPathEnd;                  /* aus dem Bild */
+#define ARC_LEN     ((sword) (ROAD_R * 11L / 7))        /* Viertelkreis */
+
+/* Strasse fuer den Platz lot ausmessen; top = so weit ist es vom Platz bis
+ * zum oberen Bildrand */
+static void
+SetRoad(sword top)
+{
+    sword right = lot.cols * UNIT + ROAD_D, down = lot.rows * UNIT + ROAD_D;
+
+    sPathA = right - ROAD_R;
+    sPathB = down - ROAD_R - (ROAD_R - ROAD_D);
+    sPathL = sPathA + 3 * ARC_LEN + sPathB + right - ROAD_R - (ROAD_R - ROAD_D);
+    sPathJ = sPathL + down - ROAD_R + ROAD_D;
+    sPathBar = sPathJ - ROAD_D - BAR_Y;
+    sPathEnd = sPathJ - ROAD_D + top + 380;
+}
+
+/* Punkt und Fahrtrichtung bei s */
+static void
+PathAt(sword s, sword *x, sword *y, word *ang)
+{
+    sword right = lot.cols * UNIT + ROAD_D, down = lot.rows * UNIT + ROAD_D;
+    word  k, a;
+    sword len[3], cx, cy, q, p;
+
+    len[0] = sPathA;
+    len[1] = sPathB;
+    len[2] = sPathL - sPathA - sPathB - 3 * ARC_LEN;
+    for (k = 0; k < 3; k++) {
+        if (s < len[k]) break;
+        s -= len[k];
+        if (s < ARC_LEN) {                      /* in der Kurve k */
+            cx = (k == 2) ? ROAD_R - ROAD_D : right - ROAD_R;
+            cy = (k == 0) ? ROAD_R - ROAD_D : down - ROAD_R;
+            a = (word) ((dword) (word) s * 16384 / ARC_LEN) + (k << 14);
+            q = Mul14(ROAD_R, Sin(a));
+            p = Mul14(ROAD_R, Cos(a));
+            *x = cx + q;
+            *y = cy - p;
+            *ang = a;
+            return;
+        }
+        s -= ARC_LEN;
+    }
+    *ang = k << 14;
+    switch (k) {
+    case 0:  *x = s;                        *y = -ROAD_D; break;
+    case 1:  *x = right;                    *y = ROAD_R - ROAD_D + s; break;
+    case 2:  *x = right - ROAD_R - s;       *y = down; break;
+    default: *x = -ROAD_D;                  *y = down - ROAD_R - s;
+    }
+}
+
+/* Wo auf der Strasse liegt die Ausfahrt der Reihe bei x, y, Seite d? */
+static sword
+ExitAt(word d, sword x, sword y)
+{
+    switch (d) {
+    case D_NORTH: return x;
+    case D_EAST:  return sPathA + ARC_LEN + y - (ROAD_R - ROAD_D);
+    case D_SOUTH: return sPathA + sPathB + 2 * ARC_LEN + lot.cols * UNIT + ROAD_D - ROAD_R - x;
+    }
+    return sPathL + lot.rows * UNIT + ROAD_D - ROAD_R - y;
+}
+
+/***********************************************************************
+ *              Hilfen
+ ***********************************************************************/
+
+/* Halbe Laenge der Bauarten */
+static const sword halfLen[4] = { 222, 230, 350, 353 };
+#define HLEN(n)     halfLen[lot.car[n].kind]
+
+/* Mitte des Autos n auf seinen Feldern */
+static void
+HomeOf(word n, sword *x, sword *y)
+{
+    const Car *c = &lot.car[n];
+
+    *x = c->x * UNIT + ((c->dir & 1) ? UNIT / 2 : c->len * (UNIT / 2));
+    *y = c->y * UNIT + ((c->dir & 1) ? c->len * (UNIT / 2) : UNIT / 2);
+}
+
+/* Auto n steht wieder auf seinen Feldern */
+static void
+ParkCar(word n)
+{
+    Drive *a = &drv[n];
+
+    HomeOf(n, &a->x, &a->y);
+    a->st = CS_PARK;
+    a->ang = (word) lot.car[n].dir << 14;
+    a->v = 0;
+    a->bump = 0;
+}
+
+/* Das Auto zittert: Stoss in Richtung d */
+static void
+Shake(word n, word d, byte power)
+{
+    drv[n].shake = 10;
+    drv[n].shakeDir = (byte) d;
+    drv[n].power = power;
+}
+
+/* Blase ueber dem Auto */
+static void
+Mark(word n, byte kind, byte t)
+{
+    drv[n].emo = kind + 1;
+    drv[n].emoT = t;
+}
+
+/***********************************************************************
+ *              Belegte Felder
+ ***********************************************************************/
+
+/* Felder, ueber die gerade jemand rollt. Aufbau wie grid. */
+static byte sweep[16 * (MAX_ROWS + 2)];
+
+/* Alle Felder zwischen zwei Punkten vormerken */
+static void
+SweepBox(sword l, sword t, sword r, sword b)
+{
+    sword x, y;
+
+    if (r <= 0 || b <= 0 || l >= lot.cols * UNIT || t >= lot.rows * UNIT) return;
+    l = (l < 0) ? 0 : l / UNIT;
+    t = (t < 0) ? 0 : t / UNIT;
+    r = (r - 1) / UNIT;
+    b = (b - 1) / UNIT;
+    if (r >= lot.cols) r = lot.cols - 1;
+    if (b >= lot.rows) b = lot.rows - 1;
+    for (y = t; y <= b; y++) for (x = l; x <= r; x++) sweep[CELL(x, y)] = 1;
+}
+
+/***********************************************************************
+ *              LaneClear
+ ***********************************************************************
+ * ZWECK:       Darf Auto n jetzt k Felder in Richtung d losfahren, ohne
+ *              einem rollenden Auto in die Quere zu kommen?
+ ***********************************************************************/
+static Boolean
+LaneClear(word n, word d, word k)
+{
+    const Drive *a = drv;
+    const Car   *c = lot.car;
+    word  i, p;
+    sword h, w, l, t, r, b, x, y;
+
+    memset(sweep, 0, sizeof(sweep));
+    for (i = 0; i < lot.nCar; i++, a++, c++) {
+        if (a->st != CS_SLIDE && a->st != CS_LEAVE && a->st != CS_WAIT && a->st != CS_MERGE) continue;
+        if (i == n) return FALSE;
+        h = c->len * (UNIT / 2);
+        w = UNIT / 2;
+        if (c->dir & 1) {
+            x = h;
+            h = w;
+            w = x;
+        }
+        l = a->x - h;                           /* von hier ... */
+        r = a->x + h;
+        t = a->y - w;
+        b = a->y + w;
+        if (a->st == CS_SLIDE || a->st == CS_LEAVE) {   /* ... bis dorthin */
+            x = a->tx - h;
+            y = a->ty - w;
+            if (x < l) l = x;
+            if (y < t) t = y;
+            if (a->tx + h > r) r = a->tx + h;
+            if (a->ty + w > b) b = a->ty + w;
+        }
+        SweepBox(l, t, r, b);
+    }
+    c = &lot.car[n];
+    p = CELL(c->x, c->y);
+    if (d < D_WEST) p += (word) (c->len - 1) * stepOf[d];
+    for (; k; k--) if (sweep[p += stepOf[d]]) return FALSE;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              Losfahren
+ ***********************************************************************/
+
+/* Auto n faehrt nach d los; der Zug steht schon in lot. leave: hinaus */
+static void
+StartCar(word n, word d, Boolean leave)
+{
+    Drive *a = &drv[n];
+
+    a->dir = (byte) d;
+    a->back = (d != lot.car[n].dir);
+    a->v = 8;
+    a->emo = 0;
+    if (!leave) {
+        HomeOf(n, &a->tx, &a->ty);
+        a->st = CS_SLIDE;
+        return;
+    }
+    a->st = CS_LEAVE;
+    a->tx = a->x;
+    a->ty = a->y;
+    switch (d) {                                /* mit der Nase am Rand */
+    case D_EAST:  a->tx = lot.cols * UNIT - HLEN(n) + 20; break;
+    case D_SOUTH: a->ty = lot.rows * UNIT - HLEN(n) + 20; break;
+    case D_WEST:  a->tx = HLEN(n) - 20; break;
+    default:      a->ty = HLEN(n) - 20;
+    }
+}
+
+/***********************************************************************
+ *              RoadFree
+ ***********************************************************************
+ * ZWECK:       Passt Auto n zwischen lo und hi auf die Strasse, ohne dass
+ *              jemand scharf bremsen muss?
+ ***********************************************************************/
+static Boolean
+RoadFree(word n, sword lo, sword hi)
+{
+    const Drive *a = drv;
+    word  i;
+    sword h;
+
+    lo -= HLEN(n) + 60;
+    hi += HLEN(n) + 60;
+    for (i = 0; i < lot.nCar; i++, a++) {
+        if (i == n || (a->st != CS_ROAD && a->st != CS_MERGE && a->st != CS_TURN)) continue;
+        h = HLEN(i);
+        /* von hinten Kommende brauchen Platz zum Bremsen */
+        if (a->s - h < hi && a->s + h + a->v * 5 > lo) return FALSE;
+        /* oben links kreuzt der Anfang der Strasse ihr Ende */
+        if (lo < 40 && a->s + h > sPathJ - 420 && a->s - h < sPathJ + 260) return FALSE;
+    }
+    return TRUE;
+}
+
+/* Steht jemand auf dem Anfang der Strasse, oben links? */
+static Boolean
+CornerBusy(void)
+{
+    const Drive *a = drv;
+    word  i;
+
+    for (i = 0; i < lot.nCar; i++, a++) {
+        if ((a->st == CS_ROAD || a->st == CS_MERGE || a->st == CS_TURN) &&
+            a->s - HLEN(i) < -10) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Ausfahrt frei? Dann den Bogen auf die Strasse legen */
+static Boolean
+TryMerge(word n)
+{
+    Drive *a = &drv[n];
+    sword  s = ExitAt(a->dir, a->x, a->y), e = a->back ? s - 150 : s + 230;
+    word   ang;
+
+    if (!RoadFree(n, a->back ? e : s, a->back ? s : e)) return FALSE;
+    a->st = CS_MERGE;
+    a->x0 = a->x;
+    a->y0 = a->y;
+    a->a0 = a->ang;
+    PathAt(s, &a->x1, &a->y1, &ang);
+    PathAt(e, &a->x2, &a->y2, &ang);
+    a->da = (sword) (ang - a->a0);              /* kuerzeste Drehung */
+    a->t = 0;
+    a->s = a->back ? e : s;                     /* so sehen es die anderen */
+    a->s1 = e;
+    return TRUE;
+}
+
+/***********************************************************************
+ *              Ein Schritt
+ ***********************************************************************/
+
+/* Tempo und Bremsweg, Einheiten je Schritt */
+#define V_LOT       62
+#define V_MERGE     46
+#define V_BACK      34
+#define V_ROAD      60
+#define V_HURRY     88          /* der Platz ist leer: freie Fahrt */
+
+/* Auf der Strasse: so weit ist frei bis zum Vordermann oder zur Schranke */
+static sword
+RoadAhead(word n)
+{
+    const Drive *a = drv;
+    sword s = drv[n].s, h = HLEN(n), best = 30000, d;
+    word  i;
+
+    for (i = 0; i < lot.nCar; i++, a++) {
+        if (i == n || (a->st != CS_ROAD && a->st != CS_MERGE && a->st != CS_TURN)) continue;
+        d = a->s - s;
+        if (d <= 0) continue;
+        d -= h + HLEN(i) + 50;
+        if (d < best) best = d;
+    }
+    d = sPathBar - 50 - h - s;                  /* geschlossene Schranke */
+    if (d > -60 && d < best && bar.up < BAR_OPEN) best = d;
+    d = sPathJ - 420 - h - s;                   /* Kreuzung nicht zustellen */
+    if (d > -60 && d < best && CornerBusy()) best = d;
+    return best;
+}
+
+/* Anstossen: am Ziel, aber mit Schwung */
+static void
+Crash(word n)
+{
+    Drive *a = &drv[n];
+    sword  x, y;
+    byte   hit;
+
+    a->st = CS_PARK;
+    a->v = 0;
+    Scan(n, a->dir, &hit);
+    Shake(n, a->dir, 26);
+    x = a->x;
+    y = a->y;
+    if (a->dir & 1) y += (a->dir == D_SOUTH) ? HLEN(n) : -HLEN(n);
+    else x += (a->dir == D_EAST) ? HLEN(n) : -HLEN(n);
+    Bang(x, y);
+    if (hit && hit <= MAX_CARS) {               /* ein anderes Auto */
+        Shake(hit - 1, a->dir, 16);
+        Mark(hit - 1, EMO_ANGRY, 34);
+        Snd(SND_BUMP);
+    } else SndSoft(SND_THUD);
+}
+
+/* Auto n auf der Stelle: es kommt nicht vom Fleck, stoesst nur an */
+static void
+Nudge(word n, word d)
+{
+    drv[n].dir = (byte) d;
+    Crash(n);
+}
+
+static void
+StepCar(word n)
+{
+    Drive *a = &drv[n];
+    sword  d, k, u, w;
+    word   ang;
+
+    if (a->shake) a->shake--;
+    if (a->emoT && !--a->emoT) a->emo = 0;
+    if (a->drop) {                              /* faellt beim Auflegen herab */
+        if (!--a->drop) {
+            PuffAt(a->x, a->y + 60);
+            Shake(n, D_SOUTH, 8);
+            if (n % 4 == 0) SndSoft(SND_PLOP);
+        }
+        return;
+    }
+    switch (a->st) {
+    case CS_SLIDE:
+    case CS_LEAVE:
+        if (a->v < V_LOT) a->v += 6;
+        d = (a->dir & 1) ? a->ty - a->y : a->tx - a->x;
+        if (d < 0) d = -d;
+        k = (d < a->v) ? d : a->v;
+        if (a->soft && d < 200 && k > d / 4 + 4) k = d / 4 + 4;  /* sanft */
+        if (k > d) k = d;
+        switch (a->dir) {
+        case D_EAST:  a->x += k; break;
+        case D_SOUTH: a->y += k; break;
+        case D_WEST:  a->x -= k; break;
+        default:      a->y -= k;
+        }
+        if (k < d) break;
+        if (a->st == CS_LEAVE) a->st = CS_WAIT;
+        else if (a->soft) {
+            a->soft = FALSE;
+            a->st = CS_PARK;
+            a->v = 0;
+            break;
+        } else {
+            Crash(n);
+            break;
+        }
+        /* freie Fahrt: ohne Halt weiter in den Bogen */
+    case CS_WAIT:
+        if (TryMerge(n)) {
+            if (a->back && a->v > V_BACK) a->v = V_BACK;
+            break;
+        }
+        a->v = 0;
+        if (!a->emo && Rnd(90) == 0) Mark(n, EMO_HORN, 24);
+        break;
+    case CS_MERGE:
+        k = a->back ? V_BACK : V_MERGE;
+        a->v += (a->v < k) ? 4 : (a->v > k + 4) ? -4 : 0;
+        /* Bogenlaenge ungefaehr 0.85 mal beide Schenkel; t laeuft bis 1024 */
+        d = a->x1 - a->x0 + a->y1 - a->y0;
+        if (d < 0) d = -d;
+        d = (d + (a->back ? 150 : 230)) * 7 / 8;
+        a->t += (sword) ((sdword) a->v * 1024 / d);
+        if (a->t < 1024) {
+            /* Bezier: (1-t)^2 p0 + 2t(1-t) p1 + t^2 p2, Gewichte in 1/1024 */
+            k = 1024 - a->t;
+            u = (sword) ((sdword) k * k >> 10);
+            w = (sword) ((sdword) a->t * a->t >> 10);
+            k = 1024 - u - w;
+            a->x = (sword) (((sdword) a->x0 * u + (sdword) a->x1 * k + (sdword) a->x2 * w) >> 10);
+            a->y = (sword) (((sdword) a->y0 * u + (sdword) a->y1 * k + (sdword) a->y2 * w) >> 10);
+            k = (a->t < 300) ? 0 : Ease((a->t - 300) >> 2, 181);  /* spaet drehen */
+            a->ang = a->a0 + (word) (sword) (((sdword) a->da * k) >> 8);
+            break;
+        }
+        a->s = a->s1;
+        PathAt(a->s, &a->x, &a->y, &a->ang);
+        a->st = CS_ROAD;
+        if (a->back) {
+            a->st = CS_TURN;
+            a->t = 5;
+            a->v = 0;
+        }
+        break;
+    case CS_TURN:                               /* Gang einlegen */
+        if (!--a->t) {
+            a->st = CS_ROAD;
+            ang = a->ang + 0x8000;
+            PuffAt(a->x + (Cos(ang) >> 6), a->y + (Sin(ang) >> 6));
+        }
+        break;
+    case CS_ROAD:
+        k = lot.left ? V_ROAD : V_HURRY;
+        a->v += (a->v < k) ? 4 : 0;
+        d = RoadAhead(n);
+        if (d < a->v * 4) {
+            a->v = d / 4;
+            if (a->v < 0) a->v = 0;
+        }
+        d = a->s;
+        a->s += a->v;
+        PathAt(a->s, &a->x, &a->y, &a->ang);
+        if (d < sPathBar && a->s >= sPathBar) Passed(n);
+        if (a->s > sPathEnd) a->st = CS_GONE;
+        break;
+    }
+}
+
+/* Schranke: auf, solange jemand kommt */
+static void
+StepBar(void)
+{
+    const Drive *a = drv;
+    Boolean want = FALSE;
+    word    i;
+
+    for (i = 0; i < lot.nCar; i++, a++) {
+        if (a->st == CS_ROAD && a->s > sPathBar - 1500 && a->s - HLEN(i) < sPathBar + 60) want = TRUE;
+    }
+    if (want && bar.up < 15000) {
+        bar.up += 1500;
+        bar.moved = TRUE;
+    } else if (!want && bar.up) {
+        bar.up = (bar.up > 1200) ? bar.up - 1200 : 0;
+        bar.moved = TRUE;
+    }
+}
+
+/* Rollt noch etwas auf dem Platz (nicht auf der Strasse)? */
+static Boolean
+LotBusy(void)
+{
+    word i;
+
+    for (i = 0; i < lot.nCar; i++) {
+        if (drv[i].drop || (drv[i].st >= CS_SLIDE && drv[i].st <= CS_MERGE)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Sind alle durch die Schranke? */
+static Boolean
+AllGone(void)
+{
+    word i;
+
+    for (i = 0; i < lot.nCar; i++) if (drv[i].st != CS_GONE) return FALSE;
+    return TRUE;
+}
+
+#pragma code_seg()

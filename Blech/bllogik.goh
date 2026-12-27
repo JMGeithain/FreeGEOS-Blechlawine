@@ -1,0 +1,842 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Blechlawine 1.0 fuer FreeGEOS
+ *  DATEI:     bllogik.goh  -  Spielablauf und Eingaben
+ *
+ *  Step() rechnet 1/30 Sekunde weiter. Nichts hier zeichnet: Geaenderte
+ *  Teile der Leiste bekommen ein Bit in sHudDirty, und was sich bewegt,
+ *  regeln blfahr.goh (Autos) und blbeweg.goh (alles andere).
+ *
+ *  EIN ZUG
+ *      Maus und Tasten rufen Command(Auto, Richtung) auf; das stellt den
+ *      Zug hinten an (sQueue). StepQueue fuehrt ihn aus, sobald der Weg
+ *      frei von rollenden Autos ist: erst in lot und im Verlauf (sHist),
+ *      dann faehrt das Auto auf dem Bild hinterher (StartCar).
+ *
+ *  ZURUECK
+ *      TakeBack stellt das zuletzt bewegte Auto wieder hin. War es schon
+ *      auf der Strasse, erscheint es in einer Wolke an seinem Platz.
+ *
+ *  TIPP
+ *      FindMove (blregel.goh) sucht aus der jetzigen Lage: zuerst ein
+ *      Auto, das hinauskann, sonst einen Zug zum Rangieren.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("LogicCode")
+
+/***********************************************************************
+ *              Auskuenfte
+ ***********************************************************************/
+
+/* Darf der Spieler gerade etwas tun? */
+static Boolean
+CanPlay(void)
+{
+    return sMode == M_GAME && !sPanel && !sIntro && !sUndo;
+}
+
+/* Letzter Platz, der schon gespielt werden darf: zwei ueber den ersten
+ * ungeloesten hinaus. So kann man einen schweren ueberspringen. */
+static word
+LastOpen(void)
+{
+    word i;
+
+    for (i = 0; i < NUM_LEVELS && sSave.stars[i]; i++) ;
+    i += 2;
+    return (i < NUM_LEVELS) ? i : NUM_LEVELS - 1;
+}
+
+static Boolean
+CanButton(word n)
+{
+    if (sPanel || sMode != M_GAME) return FALSE;
+    switch (n) {
+    case BTN_UNDO:  return sHistN != 0;
+    case BTN_TIP:   return lot.left != 0;
+    }
+    return TRUE;
+}
+
+/* Text fuer die Leiste */
+static void
+SetMsg(optr text, Boolean loud)
+{
+    if (text == sMsg && loud == sMsgLoud) return;
+    sMsg = text;
+    sMsgLoud = loud;
+    sHudDirty |= HUD_ALL;
+}
+
+/* Tafel wechseln und die alte Flaeche zum Neuzeichnen vormerken. Die Lage
+ * wird auf 8 Punkte gerundet, weil Compose mit 16 Farben nur ganze Bytes
+ * zeichnen kann. */
+static void
+SetPanel(byte kind)
+{
+    static const word size[4][2] = {
+        { 0, 0 }, { 288, 136 }, { 20 + LV_COLS * LV_W, 36 + LV_ROWS * LV_H }, { 264, 126 }
+    };
+    Box *b = &panel;
+
+    if (sPanel) Dirty(b);               /* unter der alten neu malen */
+    sPanel = kind;
+    if (kind) {
+        b->l = ((W - Z(size[kind][0])) / 2 + Z(kind == PN_LEVELS ? 0 : 40)) & ~7;
+        if (b->l < 0) b->l = 0;
+        b->r = (b->l + Z(size[kind][0]) + 7) & ~7;
+        b->t = hudH + (H - hudH - Z(size[kind][1])) / 2;
+        b->b = b->t + Z(size[kind][1]);
+    }
+    sPanelNew = TRUE;
+    sHudDirty |= HUD_ALL;
+}
+
+/***********************************************************************
+ *              Layout
+ ***********************************************************************
+ * ZWECK:       Alles nach der Fenstergroesse W x H einteilen: links Dachs
+ *              und Haeuschen, rechts der Platz mit der Strasse. Es gibt
+ *              zwei Massstaebe: sz fuer Dachs, Schrift und Baeume richtet
+ *              sich nach dem Fenster, cell fuer die Autos auch nach der
+ *              Groesse des Platzes.
+ * AUFGERUFEN:  TakeSize, StartLevel
+ ***********************************************************************/
+static void
+Layout(void)
+{
+    static const byte scales[4] = { 8, 10, 12, 16 };
+    static const byte kinds[12] = { 9, 1, 2, 0, 9, 2, 1, 0, 2, 1, 9, 0 };
+    word  i, k, n, tries;
+    sword side, room, over;
+    dword keep = sSeed;
+    Deco  d;
+    Box   b, ring, lane, me;
+
+    sLaidW = W;
+    sLaidH = H;
+    for (szi = 3; ; szi--) {
+        sz = scales[szi];
+        if (!szi || (Z(550) <= W && Z(370) <= H)) break;
+    }
+    hudH = Z(22);
+    side = Z(112);
+    over = ROAD_D + ROAD_W;                     /* so weit reicht die Strasse */
+    for (ci = 3; ; ci--) {
+        cell = 3 * scales[ci];
+        if (!ci || (side + U(lot.cols * UNIT + 2 * over) + Z(4) <= W &&
+                    hudH + U(lot.rows * UNIT + over + ABOVE) + Z(4) <= H)) break;
+    }
+    room = W - side - U(lot.cols * UNIT + 2 * over);
+    lotX = side + U(over) + (room > 0 ? room / 2 : 0);
+    room = H - hudH - U(lot.rows * UNIT + over + ABOVE);
+    lotY = hudH + U(ABOVE) + (room > 0 ? room / 2 : 0);
+    SetRoad((sword) ((sdword) (lotY - hudH) * 256 / cell));
+
+    outer.l = UX(-over);
+    outer.t = UY(-over);
+    outer.r = UX(lot.cols * UNIT + over);
+    outer.b = UY(lot.rows * UNIT + over);
+    inner.l = UX(ROAD_W - ROAD_D);
+    inner.t = UY(ROAD_W - ROAD_D);
+    inner.r = UX(lot.cols * UNIT + ROAD_D - ROAD_W);
+    inner.b = UY(lot.rows * UNIT + ROAD_D - ROAD_W);
+
+    /* links: Haeuschen, Sprechblase, Dachs */
+    williX = (outer.l > Z(170)) ? outer.l - Z(80) : outer.l / 2;
+    room = H - hudH - Z(84 + 34 + 136);
+    williY = H - Z(14) - (room > 0 ? room / 2 : 0);
+    bubB = williY - Z(133);
+    bubT = bubB - Z(22);
+    bubL = williX - Z(68);
+    if (bubL < Z(2)) bubL = Z(2);
+    bubR = williX + Z(68);
+    if (bubR > outer.l - Z(3)) bubR = outer.l - Z(3);
+
+    for (i = 0; i < NUM_BTN; i++) {
+        button[i].l = W - Z(62) * (sword) (NUM_BTN - i);
+        button[i].r = button[i].l + Z(59);
+        button[i].t = Z(2);
+        button[i].b = hudH - Z(2) - 1;
+    }
+
+    /* Baeume und Blumen: zufaellig, aber immer gleich verteilt, und nur, wo
+     * nichts anderes ist */
+    ring = outer;
+    ring.l -= Z(3);  ring.t -= Z(3);  ring.r += Z(6);  ring.b += Z(6);
+    lane.l = UX(-over - 90);
+    lane.r = UX(ROAD_W - ROAD_D + 40);
+    lane.t = 0;
+    lane.b = ring.t;
+    me.l = bubL;
+    me.r = bubR;
+    me.t = bubT;
+    me.b = williY + Z(4);
+    deco[0].pic = SP_HAUS;
+    deco[0].x = lane.l - Z(38);
+    if (deco[0].x < Z(34)) deco[0].x = Z(34);
+    deco[0].y = hudH + Z(80);
+    n = 1;
+    sSeed = 4711 + sLevel;
+    for (tries = 0; tries < 260 && n < NUM_DECO; tries++) {
+        k = (tries < 90) ? 9 : kinds[Rnd(12)];  /* zuerst die Baeume */
+        d.pic = (byte) (k == 9 ? SP_BAUM0 + lot.theme : SP_DEKO0 + lot.theme * 3 + k);
+        d.x = (sword) Rnd(W);
+        d.y = hudH + Z(20) + (sword) Rnd(H - hudH - Z(10));
+        SetBox(szi, d.pic, d.x, d.y, FALSE, &b);
+        if (b.t < hudH - Z(30) || b.b > H + Z(4)) continue;
+#define HITS(o) OVERLAP(b.l, b.t, b.r, b.b, (o).l, (o).t, (o).r, (o).b)
+        if (HITS(ring) || HITS(lane) || HITS(me)) continue;
+        for (i = 0; i < n; i++) {
+            SetBox(szi, deco[i].pic, deco[i].x, deco[i].y, FALSE, &ring);
+            if (k == 9 && i) {                  /* Baeume duerfen sich etwas verdecken */
+                ring.t += Z(24);
+                ring.b -= Z(24);
+            }
+            if (HITS(ring)) break;
+        }
+        ring = outer;
+        ring.l -= Z(3);  ring.t -= Z(3);  ring.r += Z(6);  ring.b += Z(6);
+        if (i < n) continue;
+        for (i = n++; i && deco[i - 1].y > d.y; i--) deco[i] = deco[i - 1];
+        deco[i] = d;                            /* hintere zuerst */
+    }
+    sDecoN = n;
+    sSeed = keep;
+
+    /* was fliegt, verschwindet; was steht, wird neu gezeichnet */
+    for (i = 0; i < NUM_BITS; i++) bits[i].on = bits[i].shown.on = FALSE;
+    for (i = 0; i < NUM_STARS; i++) stars[i].on = stars[i].shown.on = FALSE;
+    for (i = 0; i < NUM_PUFFS; i++) puffs[i].on = puffs[i].shown.on = FALSE;
+    for (i = 0; i < MAX_CARS; i++) drv[i].shown.on = FALSE;
+    fly.on = fly.shown.on = cat.shown.on = arrow.shown.on = FALSE;
+    sBubShown.on = sCursorShown.on = FALSE;
+    arrow.moved = arrow.on;
+    sCursorNew = (sCursor != NONE);
+    sBubNew = (sBubText != NullOptr);
+    if (cat.mode == CT_JUMP) cat.mode = CT_SIT;
+    CatSeat(cat.car, &cat.x, &cat.y);
+    k = sPanel;
+    sPanel = PN_NONE;
+    if (k) SetPanel((byte) k);
+    sFull = TRUE;
+}
+
+/***********************************************************************
+ *              Platz oeffnen
+ ***********************************************************************/
+
+/* Pfeil an einem Auto zeigen; car = NONE: keinen */
+static void
+SetArrow(word car, word d, Boolean tip)
+{
+    Boolean on = (car != NONE);
+
+    if (on == arrow.on && (!on || (arrow.car == car && arrow.dir == d && arrow.tip == tip))) return;
+    arrow.on = on;
+    arrow.car = (byte) car;
+    arrow.dir = (byte) d;
+    arrow.tip = tip;
+    arrow.push = 0;
+    arrow.moved = TRUE;
+}
+
+static void
+SetCursor(byte car, Boolean grab)
+{
+    if (car == sCursor && grab == sGrab) return;
+    sCursor = car;
+    sGrab = grab;
+    sCursorNew = TRUE;
+}
+
+/* Platz n von vorn beginnen. drop: die Autos fallen vom Himmel */
+static void
+StartLevel(word n, Boolean drop)
+{
+    optr o = levelTab[n];
+    word i;
+
+    MemLock(OptrToHandle(o));
+    LoadLot((const byte *) LMemDeref(o));
+    MemUnlock(OptrToHandle(o));
+
+    sLevel = n;
+    sSave.level = (byte) n;
+    sMoves = 0;
+    sHistN = 0;
+    sQueueN = 0;
+    sUndo = FALSE;
+    sHelped = sShow = FALSE;
+    sPress = 0;
+    sTipT = 0;
+    sEndT = 0;
+    sMode = M_GAME;
+    SetArrow(NONE, 0, FALSE);
+    sCursor = NONE;
+    sGrab = FALSE;
+    memset(drv, 0, sizeof(drv));
+    for (i = 0; i < lot.nCar; i++) {
+        ParkCar(i);
+        if (drop) drv[i].drop = (byte) (DROP_SEEN + 2 + Rnd(16));
+    }
+    sIntro = drop;
+    bar.up = 0;
+    bar.moved = FALSE;
+    cat.car = (byte) Rnd(lot.nCar);
+    cat.mode = CT_SIT;
+    cat.t = 0;
+    NewOrder();
+    SetPanel(PN_NONE);
+    SetMsg(@StrMsgLos, FALSE);
+    Layout();
+}
+
+static void
+Greeting(void)
+{
+    static const optr texts[4] = { @StrLos1, @StrLos2, @StrLos3, @StrLos4 };
+
+    Say(texts[Rnd(4)], 60);
+    Mood(MD_HAPPY, 50);
+    Snd(SND_WHISTLE);
+}
+
+/***********************************************************************
+ *              Zuege und Verlauf
+ ***********************************************************************/
+
+/* Auto n soll nach d fahren: hinten anstellen */
+static void
+Command(word n, word d)
+{
+    word i;
+
+    if (!CanPlay() || lot.car[n].gone) return;
+    for (i = 0; i < sQueueN; i++) if (sQueue[i][0] == n) return;
+    if (sQueueN == NUM_QUEUE) return;
+    sQueue[sQueueN][0] = (byte) n;
+    sQueue[sQueueN++][1] = (byte) d;
+    SetArrow(NONE, 0, FALSE);
+    sTipT = 0;
+}
+
+/* Zug ausfuehren: Verlauf, Regeln, dann faehrt es los */
+static void
+DoMove(word n, word d, word k, byte hit)
+{
+    Hist *h;
+
+    if (sHistN == NUM_HIST) {           /* voll: den aeltesten vergessen */
+        memmove(sHist, sHist + 1, (NUM_HIST - 1) * sizeof(Hist));
+        sHistN--;
+    }
+    h = &sHist[sHistN++];
+    h->car = (byte) n;
+    h->x = lot.car[n].x;
+    h->y = lot.car[n].y;
+    h->gone = (hit == G_EXIT);
+    if (h->gone) TakeOut(n);
+    else Shift(n, d, k);
+    StartCar(n, d, h->gone);
+    sMoves++;
+    sHudDirty |= HUD_ALL;
+    Snd(SND_GO);
+    SetMsg(!lot.left ? @StrMsgLeer : sShow ? @StrMsgZeig : @StrMsgLos, !lot.left);
+    if (!lot.left) {
+        Mood(MD_CHEER, 60);
+        Say(@StrAlleRaus, 60);
+    }
+}
+
+/* Den vordersten wartenden Zug ausfuehren, wenn der Weg frei ist */
+static void
+StepQueue(void)
+{
+    word n, d, k;
+    byte hit;
+
+    while (sQueueN) {
+        n = sQueue[0][0];
+        d = sQueue[0][1];
+        if (!lot.car[n].gone) {
+            k = Scan(n, d, &hit);
+            if (drv[n].st != CS_PARK || !LaneClear(n, d, k)) return;
+            if (!k && hit != G_EXIT) Nudge(n, d);       /* geht gar nicht */
+            else DoMove(n, d, k, hit);
+        }
+        memmove(sQueue[0], sQueue[1], (NUM_QUEUE - 1) * sizeof(sQueue[0]));
+        sQueueN--;
+    }
+}
+
+/* Letzten Zug zuruecknehmen; auf dem Platz rollt gerade niemand */
+static void
+TakeBack(void)
+{
+    Hist   *h = &sHist[--sHistN];
+    word    n = h->car;
+    Car    *c = &lot.car[n];
+    Drive  *a = &drv[n];
+    sword   k;
+
+    sUndo = FALSE;
+    if (sMoves) sMoves--;
+    if (h->gone) {
+        c->gone = FALSE;
+        lot.left++;
+        MarkCar(n, (byte) (n + 1));
+        ParkCar(n);
+        PuffAt(a->x - 80, a->y);
+        PuffAt(a->x + 80, a->y);
+        PuffAt(a->x, a->y + 60);
+        PuffAt(a->x, a->y - 60);
+    } else {
+        MarkCar(n, G_FREE);
+        k = (sword) h->x - c->x + (sword) h->y - c->y;
+        c->x = h->x;
+        c->y = h->y;
+        MarkCar(n, (byte) (n + 1));
+        StartCar(n, (c->dir & 1) ? (k > 0 ? D_SOUTH : D_NORTH) : (k > 0 ? D_EAST : D_WEST), FALSE);
+        a->soft = TRUE;                 /* ohne anzustossen */
+    }
+    Snd(SND_UNDO);
+    SetMsg(@StrMsgLos, FALSE);
+    sHudDirty |= HUD_ALL;
+}
+
+/***********************************************************************
+ *              Tipp und Vorfuehrung
+ ***********************************************************************/
+
+static void
+TryTip(void)
+{
+    word m;
+
+    if (!CanPlay() || !lot.left || sQueueN) return;
+    sShow = FALSE;
+    m = FindMove(Rnd(lot.nCar));
+    if (m == NO_MOVE) {
+        Snd(SND_NO);
+        Say(@StrHmm, 60);
+        SetMsg(@StrMsgFest, TRUE);
+        return;
+    }
+    sHelped = TRUE;
+    SetArrow(m & 0xff, m >> 8, TRUE);
+    sTipT = 150;
+    Snd(SND_TIP);
+    Say(@StrVielleicht, 60);
+    SetMsg(@StrMsgTipp, FALSE);
+}
+
+/* Willi raeumt den Platz selbst; Sterne gibt es dafuer nicht */
+static void
+ShowSolution(void)
+{
+    if (sMode == M_TITLE) return;
+    StartLevel(sLevel, FALSE);
+    sShow = TRUE;
+    sShowT = 20;
+    SetMsg(@StrMsgZeig, FALSE);
+    Say(@StrSchauZu, 70);
+}
+
+static void
+StepShow(void)
+{
+    word m;
+
+    if (sMode != M_GAME || sQueueN || !lot.left) return;
+    if (sShowT) {
+        sShowT--;
+        return;
+    }
+    m = FindMove(Rnd(lot.nCar));
+    if (m == NO_MOVE) {
+        sShow = FALSE;
+        SetMsg(@StrMsgLos, FALSE);
+        return;
+    }
+    Command(m & 0xff, m >> 8);
+    sShowT = 22;
+}
+
+/* Klick oder Taste waehrend der Vorfuehrung: selbst weitermachen */
+static Boolean
+StopShow(void)
+{
+    if (!sShow) return FALSE;
+    sShow = FALSE;
+    sHelped = TRUE;
+    SetMsg(@StrMsgLos, FALSE);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              Knoepfe und Tafel
+ ***********************************************************************/
+
+static void
+TryUndo(void)
+{
+    if (!CanButton(BTN_UNDO)) return;
+    StopShow();
+    sQueueN = 0;
+    sTipT = 0;
+    SetArrow(NONE, 0, FALSE);
+    sUndo = TRUE;                       /* sobald niemand mehr rollt */
+}
+
+static void
+Restart(void)
+{
+    if (sMode == M_TITLE) return;
+    StartLevel(sLevel, TRUE);
+    Snd(SND_UNDO);
+}
+
+static void
+OpenLevels(void)
+{
+    StopShow();
+    if (sMode == M_TITLE) sMode = M_GAME;
+    sPick = sLevel;
+    SetPanel(PN_LEVELS);
+}
+
+/* Klick, Leertaste oder Eingabe auf die Tafel */
+static void
+PanelOK(void)
+{
+    switch (sPanel) {
+    case PN_TITLE:
+        StartLevel(sLevel, TRUE);
+        Greeting();
+        break;
+    case PN_LEVELS:
+        if (sPick <= LastOpen()) {
+            StartLevel(sPick, TRUE);
+            Greeting();
+        } else Snd(SND_NO);
+        break;
+    case PN_WIN:
+        if (sEndT < 24) break;
+        if (sStarsNow && sLevel + 1 == NUM_LEVELS) {
+            OpenLevels();
+            break;
+        }
+        StartLevel(sStarsNow ? sLevel + 1 : sLevel, TRUE);
+        Greeting();
+        break;
+    }
+}
+
+static void
+PressButton(word n)
+{
+    if (!CanButton(n)) return;
+    switch (n) {
+    case BTN_UNDO:  TryUndo(); break;
+    case BTN_TIP:   TryTip(); break;
+    case BTN_NEW:   Restart(); break;
+    }
+}
+
+/***********************************************************************
+ *              Maus
+ ***********************************************************************/
+
+#define INSIDE(box, px, py) \
+    ((px) >= (box)->l && (px) < (box)->r && (py) >= (box)->t && (py) < (box)->b)
+
+/* Stehendes Auto bei x, y und die Richtung seiner naeheren Haelfte.
+ * RUECKGABE: Auto oder NONE */
+static word
+HitCar(sword x, sword y, word *d)
+{
+    word  n;
+    byte  v;
+    const Car *c;
+
+    x -= lotX;
+    y -= lotY - U(36);                          /* man zielt auf das Dach */
+    if (x < 0 || y < 0) return NONE;
+    x = (sword) ((sdword) x * 256 / cell);
+    y = (sword) ((sdword) y * 256 / cell);
+    if (x >= lot.cols * UNIT || y >= lot.rows * UNIT) return NONE;
+    v = grid[CELL(x / UNIT, y / UNIT)];
+    if (!v || v > MAX_CARS) return NONE;
+    n = v - 1;
+    if (drv[n].st != CS_PARK) return NONE;
+    c = &lot.car[n];
+    if (c->dir & 1) *d = (y > c->y * UNIT + c->len * (UNIT / 2)) ? D_SOUTH : D_NORTH;
+    else *d = (x > c->x * UNIT + c->len * (UNIT / 2)) ? D_EAST : D_WEST;
+    return n;
+}
+
+/* Maus bewegt: Pfeil zeigen, oder das gefasste Auto ist gezogen worden */
+static void
+PointAt(sword x, sword y)
+{
+    word  n, d;
+    sword dx, dy;
+
+    sFocusX = x;
+    sFocusY = y;
+    sIdle = 0;
+    if (sPress) {
+        n = sPress - 1;
+        dx = x - sPressX;
+        dy = y - sPressY;
+        if (lot.car[n].dir & 1) dx = dy;
+        if (dx > cell / 3 || dx < -cell / 3) {
+            d = (lot.car[n].dir & 1) ? (dx > 0 ? D_SOUTH : D_NORTH) : (dx > 0 ? D_EAST : D_WEST);
+            sPress = 0;
+            Command(n, d);
+        }
+        return;
+    }
+    if (sTipT || sGrab) return;
+    n = (CanPlay() && !sShow) ? HitCar(x, y, &d) : NONE;
+    SetArrow(n, d, FALSE);
+}
+
+/* Ein Klick bedeutet in fester Reihenfolge: Tafel, Knoepfe, Dachs, Katze,
+ * Auto. Ein Knopf wirkt erst beim Loslassen, ein Auto auch: So kann man es
+ * vorher in eine Richtung ziehen. */
+static void
+ClickAt(sword x, sword y)
+{
+    word i, d;
+    Box  b;
+
+    sPress = 0;
+    PointAt(x, y);
+    SetCursor(NONE, FALSE);
+    if (sPanel) {
+        if (sPanel == PN_LEVELS) {
+            for (i = 0; i < NUM_LEVELS; i++) {
+                LevelBox(i, &b);
+                if (INSIDE(&b, x, y)) {
+                    sPick = i;
+                    PanelOK();
+                    return;
+                }
+            }
+            if (INSIDE(&panel, x, y)) return;
+            SetPanel(PN_NONE);                  /* daneben: schliessen */
+            return;
+        }
+        PanelOK();
+        return;
+    }
+    for (i = 0; i < NUM_BTN; i++) {
+        if (INSIDE(&button[i], x, y)) {
+            if (!CanButton(i)) return;
+            sBtnDown = i + 1;
+            sHudDirty |= HUD_BUTTON;
+            return;
+        }
+    }
+    if (StopShow()) return;
+    WilliBox(&b);
+    if (INSIDE(&b, x, y)) {                     /* er salutiert */
+        Mood(MD_CHEER, 40);
+        Say(@StrDienst, 45);
+        Snd(SND_WHISTLE);
+        return;
+    }
+    i = HitCar(x, y, &d);
+    if (cat.on && cat.mode == CT_SIT && INSIDE(&cat.shown.box, x, y) && (i == NONE || i == cat.car)) {
+        cat.t = 0;                              /* gestreichelt: sie wacht auf */
+        if (cat.car != NONE) Mark(cat.car, EMO_HEART, 30);
+        Snd(SND_MIAU);
+        if (i == NONE) return;
+    }
+    if (i == NONE || !CanPlay()) return;
+    sPress = i + 1;
+    sPressDir = d;
+    sPressX = x;
+    sPressY = y;
+}
+
+static void
+ReleaseAt(sword x, sword y)
+{
+    word i;
+
+    if (sBtnDown) {
+        i = sBtnDown - 1;
+        sBtnDown = 0;
+        sHudDirty |= HUD_BUTTON;
+        if (INSIDE(&button[i], x, y)) PressButton(i);
+        return;
+    }
+    if (sPress) Command(sPress - 1, sPressDir);
+    sPress = 0;
+}
+
+/***********************************************************************
+ *              Tasten
+ ***********************************************************************/
+
+/* Pfeiltaste in Richtung d: gefasstes Auto fahren, sonst das naechste Auto
+ * auswaehlen. Kandidaten muessen voraus liegen und nicht zu weit daneben. */
+static void
+MoveCursor(word d)
+{
+    word  i;
+    byte  best = NONE;
+    sword x, y, hx, hy, a, q, min = 32000;
+
+    if (sPanel == PN_LEVELS) {
+        x = (sword) sPick + (d == D_EAST ? 1 : d == D_WEST ? -1 : d == D_SOUTH ? LV_COLS : -LV_COLS);
+        if (x >= 0 && x < NUM_LEVELS) sPick = x;
+        sPanelNew = TRUE;
+        return;
+    }
+    if (!CanPlay() || StopShow() || !lot.left) return;
+    if (sCursor != NONE && lot.car[sCursor].gone) SetCursor(NONE, FALSE);
+    if (sCursor == NONE) {                      /* das erste, das noch steht */
+        for (i = 0; lot.car[i].gone; i++) ;
+        SetCursor((byte) i, FALSE);
+        return;
+    }
+    if (sGrab && !((lot.car[sCursor].dir ^ d) & 1)) {
+        i = sCursor;
+        SetCursor((byte) i, FALSE);
+        Command(i, d);
+        return;
+    }
+    HomeOf(sCursor, &x, &y);
+    for (i = 0; i < lot.nCar; i++) {
+        if (i == sCursor || lot.car[i].gone) continue;
+        HomeOf(i, &hx, &hy);
+        hx = (hx - x) / 8;
+        hy = (hy - y) / 8;
+        a = (d == D_EAST) ? hx : (d == D_WEST) ? -hx : (d == D_SOUTH) ? hy : -hy;
+        q = (d & 1) ? hx : hy;                  /* so weit daneben */
+        if (q < 0) q = -q;
+        if (a <= 0 || q > a * 2) continue;
+        if (a + q * 2 < min) {
+            min = a + q * 2;
+            best = (byte) i;
+        }
+    }
+    SetCursor(best == NONE ? sCursor : best, FALSE);
+    sFocusX = UX(x);
+    sFocusY = UY(y);
+}
+
+/* Leertaste oder Eingabe: Tafel bestaetigen, Auto fassen und loslassen */
+static void
+PressCursor(void)
+{
+    if (sPanel) {
+        PanelOK();
+        return;
+    }
+    if (!CanPlay() || StopShow()) return;
+    if (sCursor == NONE || lot.car[sCursor].gone) {
+        MoveCursor(D_EAST);
+        return;
+    }
+    SetCursor(sCursor, !sGrab);
+    SetMsg(sGrab ? @StrMsgPfeil : @StrMsgLos, FALSE);
+}
+
+/***********************************************************************
+ *              Geschafft!
+ ***********************************************************************/
+
+/* Drei Sterne: ohne Tipp und mit so wenig Zuegen wie die Vorgabe. Zwei:
+ * hoechstens drei Zuege mehr. Gespeichert wird nur, was besser ist. */
+static void
+Win(void)
+{
+    sMode = M_OVER;
+    sEndT = 0;
+    SetCursor(NONE, FALSE);
+    sStarsNow = 1;
+    if (sMoves <= lot.par + 3) sStarsNow = 2;
+    if (sMoves <= lot.par && !sHelped) sStarsNow = 3;
+    if (sShow) sStarsNow = 0;                   /* nur zugeschaut */
+    sShow = FALSE;
+    if (sStarsNow > sSave.stars[sLevel]) sSave.stars[sLevel] = sStarsNow;
+    Snd(SND_WIN);
+    Mood(MD_CHEER, 200);
+    Say(@StrHurra, 80);
+    SetMsg(@StrMsgFertig, TRUE);
+    Scatter(UX(lot.cols * (UNIT / 2)), UY(lot.rows * (UNIT / 2)), NUM_BITS, 7);
+}
+
+static void
+StepWin(void)
+{
+    word k;
+
+    sEndT++;
+    if (sEndT == 20) SetPanel(PN_WIN);
+    if (sEndT > 20 && sEndT < 60 && (sEndT - 24) % 10 == 0) {   /* Sterne */
+        k = (sEndT - 24) / 10;
+        if (k < sStarsNow) {
+            sPanelNew = TRUE;
+            Snd(SND_STAR);
+        }
+    }
+    if (sEndT < 120 && sEndT % 24 == 0) {
+        Scatter(Z(20) + (sword) Rnd(W - Z(40)), hudH + Z(30), 8, 5);
+    }
+}
+
+/***********************************************************************
+ *              Step
+ ***********************************************************************
+ * ZWECK:       Ein Schritt (1/30 Sekunde) fuer das ganze Spiel.
+ * AUFGERUFEN:  MSG_BLF_TICK
+ ***********************************************************************/
+static void
+Step(void)
+{
+    static const byte push[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
+    word i;
+
+    sClock++;
+    if (sQuiet) sQuiet--;
+    for (i = 0; i < lot.nCar; i++) StepCar(i);
+    StepBar();
+    if (sIntro) {                               /* sind alle gelandet? */
+        for (i = 0; i < lot.nCar && !drv[i].drop; i++) ;
+        if (i == lot.nCar) {
+            sIntro = FALSE;
+            sHudDirty |= HUD_BUTTON;
+        }
+    }
+    if (sMode == M_GAME && !sPanel) {
+        if (sUndo) {
+            if (!LotBusy()) TakeBack();
+        } else {
+            if (sShow) StepShow();
+            StepQueue();
+        }
+        if (!lot.left && AllGone()) Win();
+    } else if (sMode == M_OVER) StepWin();
+
+    if (arrow.on && !(sClock & 1)) {            /* der Pfeil wippt */
+        arrow.push = push[(sClock >> 1) & 7];
+        arrow.moved = TRUE;
+    }
+    if (sTipT && !--sTipT) SetArrow(NONE, 0, FALSE);
+
+    if (++sIdle == SLEEP_AFTER && willi.mood == MD_NONE) Mood(MD_SLEEP, 0);
+    else if (sIdle < SLEEP_AFTER && willi.mood == MD_SLEEP) Mood(MD_NONE, 0);
+    StepWilli();
+    StepCat();
+    StepFly();
+    StepBits();
+}
+
+#pragma code_seg()
