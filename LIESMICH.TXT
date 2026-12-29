@@ -1,4 +1,4 @@
-BLECHLAWINE 1.0 FšR FREEGEOS
+BLECHLAWINE 1.0.2 FšR FREEGEOS
 ============================
 
 Der Parkplatz ist voll, alle wollen hinaus. Schicke die Autos in der
@@ -25,5 +25,7 @@ BEDIENUNG
 
 USERDATA\BLECH.DAT        Spielstand
 GEOS.INI  [Blechlawine]   Optionen
+
+Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)
 
 2026 (c) by M”llerjaner - Johannes M”ller, Syhra
