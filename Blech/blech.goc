@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Blechlawine 1.0.2 fuer FreeGEOS
+ *  PROJEKT:   Blechlawine 1.0.3 fuer FreeGEOS
  *  DATEI:     blech.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
  *
  *  Ein Denkspiel auf dem Parkplatz: Alles ist zugeparkt. Wer die Autos in
@@ -342,7 +342,7 @@
     HINT_MINIMUM_SIZE = { SST_PIXELS | 280, 0, 0 };     /* ganzer Titel */
 }
 @object GenGlyphClass BLAboutLine1 = { GI_visMoniker = "Blechlawine"; }
-@object GenGlyphClass BLAboutLine2 = { GI_visMoniker = "Version 1.0.2"; }
+@object GenGlyphClass BLAboutLine2 = { GI_visMoniker = "Version 1.0.3"; }
 @object GenGlyphClass BLAboutLogoGlyph = { GI_visMoniker = list { @BLAboutLogo }; }
 @object GenGlyphClass BLAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass BLAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
