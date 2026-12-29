@@ -1,4 +1,4 @@
-BLECHLAWINE 1.0.2 FšR FREEGEOS
+BLECHLAWINE 1.0.3 FšR FREEGEOS
 ============================
 
 Der Parkplatz ist voll, alle wollen hinaus. Schicke die Autos in der
