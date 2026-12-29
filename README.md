@@ -93,4 +93,8 @@ Fehlerprüf-Kernel: Maus, Tastatur, 580 zufällige Eingaben, Beenden. Alle 48
 Parkplätze gehen auf; der Verkehr wurde auf jedem 40-mal ohne Stau nachgerechnet.
 Die Klänge sind angehört und in Ordnung.
 
+## Version 1.0.2 (28. Dezember 2026)
+
+Info-Fenster ergänzt: „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Übrige Info-Inhalte, Logo und ESC/OK unverändert; nur die Patch-Version ist erhöht. Noch nicht hochgeladen; Johannes’ Retest steht aus.
+
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0

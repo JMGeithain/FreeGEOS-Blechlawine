@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Blechlawine 1.0 fuer FreeGEOS
+#  PROJEKT:   Blechlawine 1.0.2 fuer FreeGEOS
 #  DATEI:     blech.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################
