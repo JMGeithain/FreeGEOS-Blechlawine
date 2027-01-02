@@ -1,0 +1,40 @@
+# TOC | Blechlawine – Hilfe
+Der Parkplatz ist voll, und alle wollen hinaus. Schicke die Autos in der richtigen Reihenfolge los. Dachs Willi, der Parkwächter, regelt den Verkehr, und auf einem der Autodächer sitzt eine Katze.
+> So geht es -> Spiel
+> Sterne und Parkplätze -> Sterne
+> Steuerung -> Steuerung
+
+# Spiel | So geht es
+* Klick vorn auf ein Auto, dann fährt es vorwärts. Klick hinten, dann fährt es rückwärts. Du kannst es auch mit der Maus ziehen.
+* Es fährt so weit, bis etwas im Weg ist oder bis es den Platz verlässt.
+* Hecken, Zäune und Mauern am Rand versperren die Ausfahrt, Kübel den Weg.
+* Manchmal muss ein Auto erst zur Seite rangieren, damit ein anderes hinauskommt.
+* Auf der Straße fahren die Autos von selbst zur Schranke.
+**Wenn du nicht weiterkommst**
+* **Zurück** nimmt den letzten Zug zurück.
+* **Tipp** zeigt mit einem gelben Pfeil, welches Auto fahren kann.
+* **Lösung vorführen** räumt den ganzen Platz. Mit einem Klick machst du selbst weiter.
+
+# Sterne | Sterne und Parkplätze
+* **Drei Sterne** gibt es ohne Tipp, wenn du nicht mehr Züge brauchst als das Ziel.
+* **Zwei Sterne** gibt es mit bis zu drei Zügen mehr.
+Es gibt 48 Parkplätze mit 3 bis 32 Autos:
+* 1 bis 16 im Sommer
+* 17 bis 32 am Strand
+* 33 bis 48 im Winter
+Offen ist immer der erste ungelöste Platz und die zwei danach. Der Spielstand wird gesichert.
+
+# Steuerung | Steuerung
+**Maus:** Klick auf die vordere oder hintere Hälfte eines Autos. Der Pfeil zeigt die Richtung. Ziehen geht ebenso.
+**Tasten**
+* **Pfeiltasten:** Auto auswählen
+* **Leertaste** oder **Eingabe,** dann eine Pfeiltaste: Auto fassen und losfahren
+* **Esc:** Auto loslassen
+* **Z** oder **Rücktaste:** Zug zurücknehmen, bis zu 100 Züge
+* **H:** Tipp
+* **L:** Lösung vorführen
+* **N** oder **F2:** Platz von vorn
+* **P:** Parkplatz auswählen
+* **V:** volle Fenstergröße
+* **T:** Töne
+* **F1:** diese Hilfe

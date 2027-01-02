@@ -1,5 +1,8 @@
 # Blechlawine für FreeGEOS
 
+**Hilfe neu gesetzt (2. Januar 2027):** Inhaltsverzeichnis mit eingerückten blauen Pfeilen, Schrift und Abstände wie in den Originalhilfen. Die Taste F1 und das Fragezeichen öffnen sie wie bisher. Am Programm ändert sich nichts, es genügt, `fertig/BLECHH.000` nach `USERDATA\HELP` zu kopieren. Der Text steht in `hilfe/blechlawine.txt`, gebaut wird mit
+`python3 tools/hilfe.py hilfe/blechlawine.txt "Blechlawine Hilfe" fertig/BLECHH.000`.
+
 Ein Denkspiel auf dem Parkplatz: Alles ist zugeparkt, und alle wollen hinaus.
 Wer die Autos in der richtigen Reihenfolge vorwärts oder rückwärts losschickt,
 macht den Platz frei. Dachs Willi, der Parkwächter, regelt den Verkehr, und auf
